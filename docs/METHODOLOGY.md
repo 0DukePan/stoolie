@@ -31,7 +31,9 @@ a later, opt-in mode, not a silent requirement.
   record. That is why context is reported as a count ("4 apps had records that second") and never
   as an attribution ("you were in Discord").
 - **Absence is not evidence.** A missing row means the source did not record it, or the source is
-  unavailable, or `stoolie` was not running. It does not mean nothing happened.
+  unavailable, or `stoolie` was not running. It does not mean nothing happened. A source that exists
+  but cannot be copied or read is reported as unavailable with the reason, never as "available, 0
+  activities".
 - **Access is not recording.** A microphone can be open and silent; a call can hold the device for
   forty minutes. The product reports device access and stops there.
 
@@ -39,7 +41,7 @@ a later, opt-in mode, not a silent requirement.
 
 | Tier | Meaning |
 |---|---|
-| Recorded | The archive observed the transition itself, while running |
+| Recorded | The archive observed the transition itself, while running (if `stoolie watch` saw a session open and close, its row carries the `recorded` source) |
 | Reported | A start and a stop are present in an OS artefact; both are printed |
 | Ledger | A consent value changed; the change and caller are shown, not the usage |
 | Context | Another app had activity records at that time; corroboration only |
@@ -50,6 +52,8 @@ a later, opt-in mode, not a silent requirement.
 - Append-only: `INSERT OR IGNORE` on `(capability, app, start)`. Once a session is stored, a later
   run cannot rewrite its stop time, even if the OS disagrees.
 - Imported on every run, from whatever the registry still holds.
+- `stoolie watch` also imports completed sessions on every poll, so a session that opens and closes
+  while the watcher is running is kept instead of being overwritten by the next use.
 - Plain SQLite, no encryption, no upload, no background process. If you copy the file, you copy the
   receipts.
 - Deleted only when you delete the file.

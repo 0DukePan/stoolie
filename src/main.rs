@@ -1,10 +1,12 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use stoolie::model::{Session, Source};
 use stoolie::platform::{os_string, Host};
 use stoolie::report::Snapshot;
+use stoolie::store::Storage;
 use stoolie::{eventlog, receipt, store, util, VERSION};
 
 #[derive(Parser)]
@@ -112,16 +114,17 @@ fn write_receipt(days: u32, out: Option<PathBuf>, open: bool) -> Result<()> {
     Ok(())
 }
 
-/// Poll the registry and print transitions. One line per event, so the output
-/// can be piped, recorded or screenshotted without a TUI.
+/// Poll the registry and print transitions, archiving sessions as they close.
+/// One line per event, so the output can be piped, recorded or screenshotted
+/// without a TUI.
 fn watch(interval: u64) -> Result<()> {
     println!(
         "watching capability use every {interval}s · Ctrl+C to stop · nothing leaves this machine"
     );
     let host = Host::detect();
-    let mut previous: HashMap<(String, String), (i64, Option<i64>)> = host
-        .sessions()
-        .into_iter()
+    let initial = host.sessions();
+    let mut previous: HashMap<(String, String), (i64, Option<i64>)> = initial
+        .iter()
         .map(|session| {
             (
                 (session.capability.clone(), session.app.clone()),
@@ -129,6 +132,18 @@ fn watch(interval: u64) -> Result<()> {
             )
         })
         .collect();
+
+    let mut archive = match store::open_default() {
+        Ok(archive) => Some(archive),
+        Err(error) => {
+            println!("! archive unavailable: {error}");
+            None
+        }
+    };
+    let mut archive_warned = archive.is_none();
+    let no_recorded: HashSet<(String, String, i64)> = HashSet::new();
+    sync_watch_archive(&mut archive, &initial, &no_recorded, &mut archive_warned);
+    let mut observed_recorded: HashSet<(String, String, i64)> = HashSet::new();
 
     loop {
         std::thread::sleep(std::time::Duration::from_secs(interval));
@@ -166,6 +181,15 @@ fn watch(interval: u64) -> Result<()> {
                 }
                 _ => {}
             }
+            // A close transition is the one moment this process can honestly say it *recorded*
+            // the session rather than merely reading the OS's last known pair afterwards.
+            if session.stop.is_some() {
+                if let Some((previous_start, None)) = previous.get(&key) {
+                    if *previous_start == session.start {
+                        observed_recorded.insert(session.identity());
+                    }
+                }
+            }
         }
         for (key, (start, stop)) in &previous {
             if stop.is_none() && !current.contains_key(key) {
@@ -177,7 +201,49 @@ fn watch(interval: u64) -> Result<()> {
                 );
             }
         }
+        sync_watch_archive(
+            &mut archive,
+            &sessions,
+            &observed_recorded,
+            &mut archive_warned,
+        );
         previous = current;
+    }
+}
+
+/// Persist completed sessions seen by `watch`. Live sessions stay in the OS's
+/// hands until they close, so a row's stop time is never stored as `None`;
+/// rows whose open and close were both observed carry the `recorded` source.
+fn sync_watch_archive(
+    archive: &mut Option<Box<dyn Storage>>,
+    sessions: &[Session],
+    observed_recorded: &HashSet<(String, String, i64)>,
+    warned: &mut bool,
+) {
+    let Some(store) = archive.as_mut() else {
+        return;
+    };
+
+    let completed: Vec<Session> = sessions
+        .iter()
+        .filter(|session| session.stop.is_some())
+        .map(|session| {
+            let mut copy = session.clone();
+            if observed_recorded.contains(&session.identity()) {
+                copy.source = Source::Recorded;
+            }
+            copy
+        })
+        .collect();
+    if completed.is_empty() {
+        return;
+    }
+
+    if let Err(error) = store.sync(&completed, &[]) {
+        if !*warned {
+            println!("! archive sync failed: {error}");
+            *warned = true;
+        }
     }
 }
 
@@ -216,6 +282,8 @@ fn doctor() -> Result<()> {
             timeline.activities.len(),
             timeline.apps()
         );
+    } else if let Some(reason) = timeline.reason() {
+        println!("timeline          unavailable - {reason}");
     } else {
         println!("timeline          unavailable on this machine");
     }
@@ -251,4 +319,60 @@ fn network_audit() -> Result<()> {
         ),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(capability: &str, app: &str, start: i64, stop: Option<i64>) -> Session {
+        Session {
+            capability: capability.to_string(),
+            app: app.to_string(),
+            app_path: None,
+            start,
+            stop,
+            source: Source::Registry,
+            context: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn watch_archives_closes_and_marks_observed_transitions_recorded() {
+        let mut archive: Option<Box<dyn Storage>> = Some(Box::new(store::MemoryStore::new()));
+        let mut warned = false;
+
+        let observed = session("microphone", "Discord.exe", 1_000, Some(2_000));
+        let unobserved = session("microphone", "Zoom.exe", 3_000, Some(4_000));
+        let live = session("webcam", "Teams.exe", 5_000, None);
+
+        let mut recorded = HashSet::new();
+        recorded.insert(observed.identity());
+
+        sync_watch_archive(
+            &mut archive,
+            &[observed, unobserved, live],
+            &recorded,
+            &mut warned,
+        );
+
+        let stored = archive
+            .as_ref()
+            .expect("archive")
+            .sessions_since(0)
+            .unwrap();
+        assert_eq!(stored.len(), 2, "a live session must not be archived yet");
+        let discord = stored
+            .iter()
+            .find(|known| known.app == "Discord.exe")
+            .expect("Discord row");
+        assert_eq!(discord.source, Source::Recorded);
+        assert_eq!(discord.stop, Some(2_000));
+        let zoom = stored
+            .iter()
+            .find(|known| known.app == "Zoom.exe")
+            .expect("Zoom row");
+        assert_eq!(zoom.source, Source::Archive);
+        assert!(!warned);
+    }
 }

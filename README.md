@@ -79,7 +79,7 @@ The installer downloads the release asset, checks it against the published SHA-2
 stoolie                     summary for the last 13 days
 stoolie receipt             write receipt.html and print where it went
 stoolie receipt --open      write it and open it
-stoolie watch               live: print when an app opens or closes a capability
+stoolie watch               live: print transitions and archive the sessions it sees close
 stoolie json                machine-readable snapshot
 stoolie doctor              which data sources work on this machine
 stoolie --network           measure this process's outbound connections (it is zero)

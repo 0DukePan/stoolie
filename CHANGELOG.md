@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `stoolie receipt` no longer prints camera and location sessions under the `MICROPHONE` heading.
+  Each sensor now has its own section (LOCATION appears when there is something to show), and rows
+  from the archive are tagged `archive` or `recorded`.
+- A timeline database that exists but cannot be copied or read is now reported as unavailable with
+  the reason in `stoolie doctor` and in the JSON warnings, instead of claiming "available, 0
+  activities" and looking like a clean machine.
+- `stoolie watch` now imports completed sessions into the archive on every poll and marks sessions
+  it saw open and then close with a real `recorded` source. Previously the watcher printed
+  transitions and kept nothing.
+
 ## [0.1.0] — 2026-11-14
 
 First release. Windows 10/11, x64 and arm64, no administrator rights required.

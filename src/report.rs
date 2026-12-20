@@ -1,7 +1,7 @@
 //! Builds the snapshot every renderer consumes, and prints the terminal summary.
 
 use crate::eventlog;
-use crate::model::{CapabilityState, ConsentEvent, Session};
+use crate::model::{CapabilityState, ConsentEvent, Session, Source};
 use crate::platform::Host;
 use crate::store;
 use crate::util;
@@ -78,10 +78,16 @@ impl Snapshot {
         if let Some(store) = store.as_ref() {
             if let Ok(archived) = store.sessions_since(since) {
                 for session in archived {
-                    if !sessions
-                        .iter()
-                        .any(|known| known.identity() == session.identity())
+                    if let Some(known) = sessions
+                        .iter_mut()
+                        .find(|known| known.identity() == session.identity())
                     {
+                        // The OS may still hold the same row, but the archive is the only place
+                        // that first-classes the fact that we observed it close.
+                        if session.source == Source::Recorded {
+                            known.source = Source::Recorded;
+                        }
+                    } else {
                         sessions.push(session);
                     }
                 }
@@ -132,7 +138,9 @@ impl Snapshot {
         if let Some(warning) = reading.warning.clone() {
             warnings.push(warning);
         }
-        if !timeline.available() {
+        if let Some(reason) = timeline.reason() {
+            warnings.push(format!("activity timeline unreadable: {reason}"));
+        } else if !timeline.available() {
             warnings.push("activity timeline unavailable on this machine".to_string());
         }
         for reason in host.reasons() {
@@ -347,6 +355,7 @@ fn render_session(paint: &Palette, out: &mut String, session: &Session) {
     };
     let tag = match session.source {
         crate::model::Source::Archive => format!("  {}", paint.dim("(archive)")),
+        crate::model::Source::Recorded => format!("  {}", paint.dim("(recorded)")),
         crate::model::Source::Registry => String::new(),
     };
     out.push_str(&format!(

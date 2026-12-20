@@ -76,7 +76,11 @@ impl Storage for MemoryStore {
                 continue;
             }
             let mut copy = session.clone();
-            copy.source = Source::Archive;
+            copy.source = if session.source == Source::Recorded {
+                Source::Recorded
+            } else {
+                Source::Archive
+            };
             stored.push(copy);
             stats.sessions_new += 1;
         }
@@ -306,7 +310,7 @@ mod sqlite_impl {
 
         fn sessions_since(&self, since_ms: i64) -> Result<Vec<Session>> {
             let mut statement = self.connection.prepare(
-                "SELECT capability, app, app_path, start_ts, stop_ts
+                "SELECT capability, app, app_path, start_ts, stop_ts, source
                  FROM sessions WHERE start_ts >= ?1 ORDER BY start_ts DESC",
             )?;
             let rows = statement.query_map([since_ms], |row| {
@@ -316,7 +320,10 @@ mod sqlite_impl {
                     app_path: row.get(2)?,
                     start: row.get(3)?,
                     stop: row.get(4)?,
-                    source: Source::Archive,
+                    source: match row.get::<_, String>(5)?.as_str() {
+                        "recorded" => Source::Recorded,
+                        _ => Source::Archive,
+                    },
                     context: Vec::new(),
                 })
             })?;
@@ -402,7 +409,6 @@ mod tests {
             context: Vec::new(),
         }
     }
-
     fn event(ts: i64) -> ConsentEvent {
         ConsentEvent {
             ts,
@@ -457,6 +463,22 @@ mod tests {
         // Window.
         assert!(store.sessions_since(1_700_000_000_001).unwrap().is_empty());
         assert!(!store.location().is_empty());
+
+        // A session the watcher saw close keeps its provenance in both stores.
+        let mut recorded = session(
+            "webcam",
+            "Zoom.exe",
+            1_700_000_000_000,
+            Some(1_700_000_005_000),
+        );
+        recorded.source = Source::Recorded;
+        store.sync(&[recorded], &[]).unwrap();
+        let stored = store.sessions_since(0).unwrap();
+        let webcam = stored
+            .iter()
+            .find(|known| known.capability == "webcam")
+            .expect("the recorded session must be stored");
+        assert_eq!(webcam.source, Source::Recorded);
     }
 
     #[test]

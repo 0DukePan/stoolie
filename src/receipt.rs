@@ -13,14 +13,20 @@ const MUTED: &str = "#6b6459";
 const RULE: &str = "#d8d1c2";
 const RED: &str = "#b3261e";
 
-pub fn render(snapshot: &Snapshot) -> String {
-    let microphone: Vec<&crate::model::Session> = snapshot.sessions_for("microphone");
-    let camera: Vec<&crate::model::Session> = snapshot.sessions_for("webcam");
-    let total_microphone_ms: i64 = microphone.iter().filter_map(|s| s.duration()).sum();
-    let latest = microphone.first().copied();
+const SESSION_HEADER: &str = r#"<tr><td class="muted small">DAY</td><td class="muted small">WINDOW</td>
+      <td class="muted small">APP</td><td class="muted small num">HELD FOR</td>
+      <td class="muted small">CONTEXT</td></tr>"#;
+
+fn session_rows(sessions: &[&crate::model::Session], empty: &str) -> String {
+    if sessions.is_empty() {
+        return format!(
+            "<tr><td colspan=\"5\" class=\"muted small\">{}</td></tr>",
+            escape_html(empty)
+        );
+    }
 
     let mut rows = String::new();
-    for session in &snapshot.sessions {
+    for session in sessions {
         let night = crate::util::local(session.start).format("%H").to_string();
         let night = night.parse::<u32>().map(|hour| hour < 6).unwrap_or(false);
         let chip = if night {
@@ -41,17 +47,43 @@ pub fn render(snapshot: &Snapshot) -> String {
         } else {
             "—".to_string()
         };
+        let source = match session.source {
+            crate::model::Source::Registry => "",
+            crate::model::Source::Archive => r#" <span class="muted small">archive</span>"#,
+            crate::model::Source::Recorded => r#" <span class="muted small">recorded</span>"#,
+        };
         rows.push_str(&format!(
-            "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}<span class=\"app\">{}</span></td>\
+            "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}<span class=\"app\">{}</span>{}</td>\
              <td class=\"mono num\">{}</td><td class=\"muted small\">{}</td></tr>",
             escape_html(&day(session.start)),
             escape_html(&window),
             chip,
             escape_html(&session.app),
+            source,
             escape_html(&held),
             escape_html(&context),
         ));
     }
+    rows
+}
+
+pub fn render(snapshot: &Snapshot) -> String {
+    let microphone: Vec<&crate::model::Session> = snapshot.sessions_for("microphone");
+    let camera: Vec<&crate::model::Session> = snapshot.sessions_for("webcam");
+    let location: Vec<&crate::model::Session> = snapshot.sessions_for("location");
+    let total_microphone_ms: i64 = microphone.iter().filter_map(|s| s.duration()).sum();
+    let latest = microphone.first().copied();
+
+    let empty = |capability: &str| {
+        format!(
+            "no {capability} session in the {}",
+            plural_days(snapshot.days)
+        )
+    };
+    let microphone_section = format!(
+        "<h2>MICROPHONE</h2>\n<table>\n  {SESSION_HEADER}\n  {}\n</table>",
+        session_rows(&microphone, &empty("microphone"))
+    );
 
     let mut ledger = String::new();
     for event in snapshot.events.iter().take(5) {
@@ -90,6 +122,22 @@ pub fn render(snapshot: &Snapshot) -> String {
             "{} camera sessions in {}.",
             camera.len(),
             escape_html(&plural_days(snapshot.days))
+        )
+    };
+    let camera_section = if camera.is_empty() {
+        format!("<h2>CAMERA</h2>\n<div class=\"small\">{camera_line}</div>")
+    } else {
+        format!(
+            "<h2>CAMERA</h2>\n<div class=\"small\">{camera_line}</div>\n<table>\n  {SESSION_HEADER}\n  {}\n</table>",
+            session_rows(&camera, &empty("camera"))
+        )
+    };
+    let location_section = if location.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<h2>LOCATION</h2>\n<table>\n  {SESSION_HEADER}\n  {}\n</table>",
+            session_rows(&location, &empty("location"))
         )
     };
 
@@ -217,19 +265,14 @@ pub fn render(snapshot: &Snapshot) -> String {
 <h2>WHEN THE MACHINE WAS IN USE · BAR HEIGHT = ACTIVITY RECORDS</h2>
 <div class="strip">{strip}</div>
 
-<h2>MICROPHONE</h2>
-<table>
-  <tr><td class="muted small">DAY</td><td class="muted small">WINDOW</td>
-      <td class="muted small">APP</td><td class="muted small num">HELD FOR</td>
-      <td class="muted small">CONTEXT</td></tr>
-  {rows}
-</table>
+{microphone_section}
 <div class="small muted" style="margin-top:8px">
   Access metadata, not content: this says the device was open, never that anything was recorded.
 </div>
 
-<h2>CAMERA</h2>
-<div class="small">{camera_line}</div>
+{camera_section}
+
+{location_section}
 
 <h2>WHO CHANGED YOUR PRIVACY SETTINGS · {changes} CHANGES SINCE {ledger_month}</h2>
 <table>{ledger}</table>
@@ -261,8 +304,9 @@ pub fn render(snapshot: &Snapshot) -> String {
         activities = crate::report::thousands(snapshot.timeline.activities),
         changes = snapshot.events.len(),
         strip = strip,
-        rows = rows,
-        camera_line = camera_line,
+        microphone_section = microphone_section,
+        camera_section = camera_section,
+        location_section = location_section,
         ledger = ledger,
         ledger_month = escape_html(&ledger_month),
         mic_dot = if snapshot.live("microphone") {
@@ -392,5 +436,48 @@ mod tests {
         assert!(html.contains("ConsentStore"));
         assert!(html.contains("0 bytes sent"));
         assert!(html.contains("Microsoft.Windows.Photos"));
+    }
+
+    #[test]
+    fn receipt_keeps_each_sensor_in_its_own_section() {
+        let mut value = snapshot();
+        value.sessions.push(Session {
+            capability: "webcam".into(),
+            app: "Zoom.exe".into(),
+            app_path: None,
+            start: 1_763_000_100_000,
+            stop: Some(1_763_000_130_000),
+            source: Source::Recorded,
+            context: Vec::new(),
+        });
+        value.sessions.push(Session {
+            capability: "location".into(),
+            app: "Maps.exe".into(),
+            app_path: None,
+            start: 1_763_000_200_000,
+            stop: Some(1_763_000_201_000),
+            source: Source::Archive,
+            context: Vec::new(),
+        });
+
+        let html = render(&value);
+        let microphone = html.find("<h2>MICROPHONE</h2>").expect("mic heading");
+        let camera = html.find("<h2>CAMERA</h2>").expect("camera heading");
+        let location = html.find("<h2>LOCATION</h2>").expect("location heading");
+
+        let microphone_section = &html[microphone..camera];
+        assert!(microphone_section.contains("alert(1)"));
+        assert!(!microphone_section.contains("Zoom.exe"));
+        assert!(!microphone_section.contains("Maps.exe"));
+
+        let camera_section = &html[camera..location];
+        assert!(camera_section.contains("Zoom.exe"));
+        assert!(camera_section.contains("recorded"));
+        assert!(!camera_section.contains("Maps.exe"));
+
+        let location_section = &html[location..];
+        assert!(location_section.contains("Maps.exe"));
+        assert!(location_section.contains("archive"));
+        assert!(!location_section.contains("Zoom.exe"));
     }
 }

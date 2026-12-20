@@ -15,11 +15,19 @@ use std::path::{Path, PathBuf};
 pub struct Timeline {
     pub activities: Vec<Activity>,
     pub database: Option<PathBuf>,
+    /// Why a located database could not be read. `None` with a database means
+    /// the source was read successfully, even if it held zero activities.
+    pub reason: Option<String>,
 }
 
 impl Timeline {
     pub fn available(&self) -> bool {
-        self.database.is_some()
+        self.database.is_some() && self.reason.is_none()
+    }
+
+    /// The reason a located database was unavailable, when there is one.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
     }
 
     /// Applications with a timeline record overlapping `ts_ms` (one second of
@@ -79,14 +87,37 @@ pub fn load() -> Timeline {
     let Some(database) = locate() else {
         return Timeline::default();
     };
-    let Some(copy) = copy_to_temp(&database) else {
-        return Timeline::default();
+    load_from(&database)
+}
+
+/// Copy, read and explain one timeline database. A database that exists but
+/// cannot be read is unavailable *with a reason*, never "available, 0
+/// activities" - absence is not evidence.
+fn load_from(database: &Path) -> Timeline {
+    let Some(copy) = copy_to_temp(database) else {
+        return Timeline {
+            database: Some(database.to_path_buf()),
+            reason: Some(
+                "could not copy ActivitiesCache.db out of the live database folder".into(),
+            ),
+            ..Timeline::default()
+        };
     };
-    let activities = read_activities(&copy).unwrap_or_default();
+
+    let result = read_activities(&copy);
     let _ = std::fs::remove_file(&copy);
-    Timeline {
-        activities,
-        database: Some(database),
+
+    match result {
+        Ok(activities) => Timeline {
+            activities,
+            database: Some(database.to_path_buf()),
+            reason: None,
+        },
+        Err(reason) => Timeline {
+            activities: Vec::new(),
+            database: Some(database.to_path_buf()),
+            reason: Some(reason),
+        },
     }
 }
 
@@ -227,6 +258,7 @@ mod tests {
                 },
             ],
             database: None,
+            reason: None,
         };
         assert_eq!(
             timeline.context_at(180_000),
@@ -257,9 +289,28 @@ mod tests {
                 },
             ],
             database: None,
+            reason: None,
         };
         let days = timeline.per_day();
         assert_eq!(days.len(), 2);
         assert_eq!(days[0].1, 2);
+    }
+
+    #[test]
+    fn an_unreadable_database_is_unavailable_with_a_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ActivitiesCache.db");
+        std::fs::write(&path, b"this is not a sqlite database").unwrap();
+
+        let timeline = load_from(&path);
+
+        assert!(
+            !timeline.available(),
+            "a corrupt database must not look like a clean machine"
+        );
+        assert!(
+            timeline.reason().is_some(),
+            "an unavailable source must say why"
+        );
     }
 }

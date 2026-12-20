@@ -11,6 +11,8 @@ pub enum Source {
     Registry,
     /// Read back from stoolie's own append-only archive.
     Archive,
+    /// The archive observed this session open and close itself (via `watch`).
+    Recorded,
 }
 
 impl Source {
@@ -18,6 +20,7 @@ impl Source {
         match self {
             Source::Registry => "registry",
             Source::Archive => "archive",
+            Source::Recorded => "recorded",
         }
     }
 }
