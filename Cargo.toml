@@ -1,6 +1,6 @@
 [package]
 name = "stoolie"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.83"
 description = "The receipts Windows throws away: what used your microphone, camera and location, and when"
